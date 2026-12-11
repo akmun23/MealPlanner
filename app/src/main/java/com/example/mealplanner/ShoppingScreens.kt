@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,9 +82,17 @@ fun ShoppingScreen(state: MealPlannerState) {
         }
     }
     var bilkaCatalog by remember(weekId) { mutableStateOf<BilkaProductCatalog?>(null) }
-    var bilkaContext by remember(weekId) { mutableStateOf<BilkaShoppingContext?>(null) }
+    // A successful RPC or a confirmed event-ID lookup is a receipt, even
+    // when the subsequent catalogue/context refresh is slow or unavailable.
+    val justConfirmed = remember(state, weekId) { mutableStateSetOf<String>() }
+    var bilkaContext by remember(state, weekId) { mutableStateOf<BilkaShoppingContext?>(null) }
+    var weeklyContextVerified by remember(state, weekId) { mutableStateOf(false) }
     var bilkaLoading by remember(weekId) { mutableStateOf(!state.isLocalMode) }
     var bilkaLoadError by remember(weekId) { mutableStateOf(false) }
+
+    fun purchaseRecorded(ingredientId: String): Boolean? =
+        if (state.isLocalMode) state.hasLocalShoppingReceipt(ingredientId) else
+            cloudPurchaseRecorded(ingredientId, justConfirmed, bilkaContext, weeklyContextVerified)
 
     suspend fun refreshBilkaChoices() {
         if (state.isLocalMode || weekId == null) {
@@ -110,10 +119,12 @@ fun ShoppingScreen(state: MealPlannerState) {
             val result = decodeBilkaShoppingLoad(catalog, weekly)
             result.catalog?.let { bilkaCatalog = it }
             result.context?.let { bilkaContext = it }
+            weeklyContextVerified = result.context != null
             bilkaLoadError = result.hasError
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            weeklyContextVerified = false
             // Never leave all Add buttons hidden behind a permanent loading
             // state on an unexpected network/JSON exception.
             bilkaLoadError = true
@@ -247,7 +258,7 @@ fun ShoppingScreen(state: MealPlannerState) {
             // All cloud purchases, including a manually named item and cases
             // where Bilka's catalogue/context lookup failed, must go through
             // the server's atomic per-week purchase transaction. Never use
-            // local addPantryAmount as a cloud fallback: retry could double
+            // a local stock update as a cloud fallback: retry could double
             // credit the same ingredient after a network timeout.
             BilkaPurchaseDialog(
                 weekId = weekId,
@@ -267,6 +278,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                     allowManualAfterError = false
                 },
                 onSaved = {
+                    justConfirmed.add(item.ingredient.id)
                     addToPantryItem = null
                     allowManualAfterError = false
                     scope.launch { refreshBilkaChoices() }
@@ -519,6 +531,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                             state = state,
                             included = true,
                             checked = false,
+                            purchaseRecorded = purchaseRecorded(item.ingredient.id),
                             bilkaInfo = if (item.manualOnly) null else
                                 bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
                             onEditPantry = {
@@ -552,6 +565,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                             state = state,
                             included = true,
                             checked = false,
+                            purchaseRecorded = purchaseRecorded(item.ingredient.id),
                             bilkaInfo = if (item.manualOnly) null else
                                 bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
                             onEditPantry = {
@@ -586,6 +600,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                         state = state,
                         included = true,
                         checked = true,
+                        purchaseRecorded = purchaseRecorded(item.ingredient.id),
                         bilkaInfo = bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
                         onEditPantry = {
                             editPantryItem = item
@@ -623,6 +638,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                         state = state,
                         included = false,
                         checked = false,
+                        purchaseRecorded = purchaseRecorded(item.ingredient.id),
                         onEditPantry = {
                             editPantryItem = item
                         }
@@ -641,6 +657,7 @@ private fun ShoppingItemCard(
     state: MealPlannerState,
     included: Boolean,
     checked: Boolean,
+    purchaseRecorded: Boolean?,
     bilkaInfo: String? = null,
     onEditPantry: (() -> Unit)? = null,
     onEditExtra: (() -> Unit)? = null,
@@ -711,6 +728,15 @@ private fun ShoppingItemCard(
                             maxLines = 2
                         )
                     }
+                    if (purchaseRecorded == true) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Køb registreret i denne uge", style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else if (checked && purchaseRecorded == null) {
+                        Text("Købsstatus ukendt", style = MaterialTheme.typography.labelMedium)
+                    }
                     bilkaInfo?.let { info ->
                         Text(
                             info,
@@ -732,17 +758,14 @@ private fun ShoppingItemCard(
                         )
                     }
                 }
-                if (checked && onAddToPantry != null) {
-                    IconButton(
-                        onClick = onAddToPantry,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.Add,
-                            contentDescription = "Tilføj ${ingredient.name} til lager",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+            }
+            if (checked && onAddToPantry != null) {
+                TextButton(onClick = onAddToPantry, modifier = Modifier.align(Alignment.End)) {
+                    Text(when (purchaseRecorded) {
+                        true -> "Registrér endnu et køb"
+                        false -> "Registrér køb på lager"
+                        null -> "Kontrollér køb"
+                    })
                 }
             }
             Row(
@@ -811,9 +834,13 @@ private fun AddPurchasedToPantryDialog(
     }
 
     val purchasedBase = PurchaseDialogRules.validPurchasedAmount(amountText, unit)
+    val weekId = state.weeklyPlanId
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("Til lager") },
         text = {
             Column(
@@ -836,6 +863,9 @@ private fun AddPurchasedToPantryDialog(
                     singleLine = true,
                     isError = purchasedBase == null
                 )
+                if (saveFailed) {
+                    Text("Købet blev ikke gemt. Prøv igen.", color = MaterialTheme.colorScheme.error)
+                }
                 if (purchasedBase == null) {
                     Text(
                         "Angiv en positiv købt mængde (maks. 10.000.000 grundenheder).",
@@ -867,20 +897,26 @@ private fun AddPurchasedToPantryDialog(
             Button(
                 onClick = {
                     val amount = purchasedBase ?: return@Button
-                    state.addPantryAmount(
-                        ingredientId = ingredient.id,
-                        amount = unit.fromBase(amount),
-                        unit = unit
-                    )
-                    onDismiss()
+                    val week = weekId ?: return@Button
+                    if (saving) return@Button
+                    saving = true
+                    saveFailed = false
+                    scope.launch {
+                        if (state.recordLocalShoppingPurchase(week, ingredient.id, amount)) {
+                            onDismiss()
+                        } else {
+                            saveFailed = true
+                        }
+                        saving = false
+                    }
                 },
-                enabled = purchasedBase != null
+                enabled = purchasedBase != null && weekId != null && !saving
             ) {
-                Text("Tilføj")
+                Text(if (saving) "Gemmer…" else "Registrér køb")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !saving) {
                 Text("Annuller")
             }
         }

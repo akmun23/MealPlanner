@@ -13,8 +13,10 @@ import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -37,6 +39,14 @@ import kotlin.time.Duration.Companion.milliseconds
 /** Matches the shopping_extras check constraint. */
 private const val MAX_SHOPPING_EXTRA_BASE = 1_000_000_000.0
 
+// Local-only mode has one household. Its snapshot writer must survive Activity
+// recreation as a single queue, including the new Activity's initial read.
+private val localSnapshotMutex = Mutex()
+// A snapshot is a full-household replacement, so a second live window must
+// not persist its older copy. These tokens carry no Activity reference.
+private var localSnapshotOwner by mutableStateOf<Any?>(null) // writers hold localSnapshotMutex
+private const val OLD_LOCAL_VIEW = "Denne visning kan ikke gemme. Luk det andet vindue, og hent den seneste madplan."
+
 class MealPlannerState(
     context: Context,
     private val householdId: String,
@@ -47,6 +57,7 @@ class MealPlannerState(
         parentScope.coroutineContext +
                 SupervisorJob(parentScope.coroutineContext[Job])
     )
+    private val localSnapshotToken = Any()
     private val isLocalOnly = householdId == "local-household-1"
     val isLocalMode: Boolean get() = isLocalOnly
     val householdIdentifier: String get() = householdId
@@ -68,7 +79,11 @@ class MealPlannerState(
     private val networkMonitor = NetworkConnectivityMonitor(context.applicationContext)
     private val reconnectMutex = Mutex()
     private val reloadMutex = Mutex()
-    private val mutationQueueMutex = Mutex()
+    private val mutationQueueMutex = if (isLocalOnly) localSnapshotMutex else Mutex()
+    private fun localViewIsCurrent(): Boolean = localSnapshotOwner === localSnapshotToken
+    val needsLocalReload: Boolean get() = isLocalOnly && (isLoading || !localViewIsCurrent())
+    val canReopenLocalView: Boolean get() = needsLocalReload && !isLoading && localSnapshotOwner == null
+
     private val mutationEnqueueMonitor = Any()
     private var pendingMutationEnqueues = 0
     private var mutationEnqueuesIdle = CompletableDeferred<Unit>().apply {
@@ -95,6 +110,9 @@ class MealPlannerState(
     val dayMaxPrepMinutes = mutableStateMapOf<DayOfWeek, Int?>()
     val plan = mutableStateMapOf<DayOfWeek, String?>()
     val lockedDays = mutableStateSetOf<DayOfWeek>()
+    private val localShoppingReceipts = mutableStateSetOf<String>()
+    fun hasLocalShoppingReceipt(ingredientId: String): Boolean = ingredientId in localShoppingReceipts
+
     val shoppingChecked = mutableStateMapOf<String, Boolean>()
     val shoppingIncluded = mutableStateMapOf<String, Boolean>()
     /** Extra amount (base unit) to buy per ingredient, on top of the recipes. */
@@ -190,6 +208,7 @@ class MealPlannerState(
         )
         cachePersistJob?.cancelAndJoin()
         mutationQueueMutex.withLock {
+            check(localViewIsCurrent()) { OLD_LOCAL_VIEW }
             // Persist first: the UI remains unchanged if disk persistence
             // fails, and the restored data survives process termination.
             withContext(Dispatchers.IO) {
@@ -228,7 +247,11 @@ class MealPlannerState(
         }
 
         val initialLoad = scope.launch {
-            initialize()
+            if (isLocalOnly) mutationQueueMutex.withLock {
+                // A second window must not evict an owner mid-edit or discard
+                // its unsaved Compose draft. It can reopen when that owner exits.
+                if (localSnapshotOwner == null) loadLocalView() else isLoading = false
+            } else initialize()
         }
         // Do not prefetch 150 full household thumbnails after startup.
         // Background network/bitmap work competes with user flings; the
@@ -294,34 +317,49 @@ class MealPlannerState(
         }
     }
 
+    /** Reopen from Room, never from this window's stale in-memory snapshot. */
+    suspend fun reopenLocalView(): Boolean {
+        if (!isLocalOnly) return false
+        return mutationQueueMutex.withLock {
+            if (localSnapshotOwner != null) return@withLock false
+            loadLocalView()
+        }
+    }
+
+    /** Caller holds the local snapshot lock until the new owner has loaded. */
+    private suspend fun loadLocalView(): Boolean {
+        isLoading = true
+        val priorOwner = localSnapshotOwner
+        localSnapshotOwner = localSnapshotToken
+        return try {
+            val today = currentWeekStart()
+            val snapshot = withContext(Dispatchers.IO) { roomCache.load(strict = true) }
+                ?: CloudSnapshot.EMPTY.copy(weeklyPlanId = "local-week-$today", viewWeekStart = today)
+            applySnapshot(snapshot)
+            if (weeklyPlanId == null) weeklyPlanId = "local-week-$today"
+            lastError = null
+            syncIndicator = SyncIndicator.IDLE
+            true
+        } catch (cancelled: CancellationException) {
+            localSnapshotOwner = priorOwner
+            throw cancelled
+        } catch (_: Exception) {
+            localSnapshotOwner = priorOwner
+            lastError = "Den lokale madplan kunne ikke hentes. Prøv igen."
+            false
+        } finally {
+            isLoading = false
+        }
+    }
+
     private suspend fun initialize() {
         var hasCachedSnapshot = false
-
-        // The Room query itself suspends, but JSON decoding and
-        // projection hydration must also run off the main thread.
         withContext(Dispatchers.IO) {
             runCatching { roomCache.load() }.getOrNull()
         }?.let { cached ->
             applySnapshot(cached)
             hasCachedSnapshot = true
             isLoading = false
-        }
-
-        if (isLocalOnly) {
-            // No credentials or cloud household exist in local-only mode.
-            // Use a fresh local week ID after rollover and never schedule
-            // mutations for a household that cannot authenticate to Supabase.
-            if (!hasCachedSnapshot || weeklyPlanId == null) {
-                weeklyPlanId = "local-week-${currentWeekStart()}"
-            }
-            try {
-                roomCache.save(currentSnapshot())
-            } catch (_: Exception) {
-                lastError = "Den lokale madplan kunne ikke gemmes."
-            }
-            isLoading = false
-            syncIndicator = SyncIndicator.IDLE
-            return
         }
 
         val hasPendingMutations =
@@ -491,6 +529,11 @@ class MealPlannerState(
         } finally {
             // Stop database observers and pending network work on household exit.
             scope.cancel()
+            if (isLocalOnly) withContext(NonCancellable) {
+                mutationQueueMutex.withLock {
+                    if (localViewIsCurrent()) localSnapshotOwner = null
+                }
+            }
         }
     }
 
@@ -766,6 +809,7 @@ class MealPlannerState(
             }
         )
 
+        syncSet(localShoppingReceipts, snapshot.localShoppingReceipts)
         weeklyPlanId = snapshot.weeklyPlanId
             .takeUnless { it.startsWith("offline-week-") }
         displayedWeekStart = snapshot.viewWeekStart
@@ -875,6 +919,7 @@ class MealPlannerState(
             shoppingChecked = shoppingChecked.toMap(),
             shoppingIncluded = shoppingIncluded.toMap(),
             shoppingExtra = shoppingExtra.toMap(),
+            localShoppingReceipts = localShoppingReceipts.toSet(),
             selectedLunchRecipeIds =
                 selectedLunchRecipeIds.toList(),
             weeklyPlanId = planId,
@@ -899,6 +944,7 @@ class MealPlannerState(
             // to replace a newer edit or a pending mutation.
             mutationQueueMutex.withLock {
                 if (
+                    (!isLocalOnly || localViewIsCurrent()) &&
                     syncTracker.isCurrent(generations) &&
                     !offlineSyncQueue.hasPendingMutations()
                 ) {
@@ -952,14 +998,19 @@ class MealPlannerState(
         syncIndicator = SyncIndicator.SAVING
 
         if (isLocalOnly) {
-            val snapshot = currentSnapshot()
             // Local-only updates are durable in Room, without creating an
             // outbox entry or a WorkManager task requiring cloud credentials.
             cachePersistJob?.cancel()
-            cachePersistJob = scope.launch {
+            cachePersistJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     mutationQueueMutex.withLock {
-                        roomCache.save(snapshot)
+                        if (!localViewIsCurrent()) {
+                            syncIndicator = SyncIndicator.ERROR
+                            lastError = OLD_LOCAL_VIEW
+                            return@launch
+                        }
+                        // Read after earlier transactions have published their results.
+                        roomCache.save(currentSnapshot())
                     }
                     syncIndicator = SyncIndicator.SAVED
                 } catch (cancelled: CancellationException) {
@@ -1601,6 +1652,7 @@ class MealPlannerState(
 
         ingredients.removeAll { it.id == ingredientId }
         pantry.remove(ingredientId)
+        localShoppingReceipts.remove(ingredientId)
         shoppingChecked.remove(ingredientId)
         shoppingIncluded.remove(ingredientId)
         shoppingExtra.remove(ingredientId)
@@ -2178,27 +2230,42 @@ class MealPlannerState(
         )
     }
 
-    fun addPantryAmount(
+    /** Credit and receipt are one Room transaction. The UI cannot confirm a failed write. */
+    suspend fun recordLocalShoppingPurchase(
+        expectedWeekId: String,
         ingredientId: String,
-        amount: Double,
-        unit: MeasurementUnit
-    ) {
-        val ingredient = ingredients.find { it.id == ingredientId } ?: return
-        if (unit.quantityType != ingredient.quantityType ||
-            !amount.isFinite() || amount <= 0.0
-        ) return
-
-        val addedBase = unit.toBase(amount)
-        val next = (pantry[ingredientId] ?: 0.0) + addedBase
-        if (!next.isFinite()) return
-        pantry[ingredientId] = next
-
-        enqueueMutation(
-            QueuedMutation.SetPantry(
-                ingredientId = ingredientId,
-                amountBase = next
+        amountBase: Double
+    ): Boolean {
+        if (!isLocalOnly) return false
+        return mutationQueueMutex.withLock {
+            if (!localViewIsCurrent()) {
+                lastError = OLD_LOCAL_VIEW
+                return@withLock false
+            }
+            if (weeklyPlanId != expectedWeekId || ingredients.none { it.id == ingredientId } ||
+                !amountBase.isFinite() || amountBase <= 0.0 || amountBase > 10_000_000.0
+            ) return@withLock false
+            val newAmount = (pantry[ingredientId] ?: 0.0) + amountBase
+            if (!newAmount.isFinite()) return@withLock false
+            val next = currentSnapshot().copy(
+                pantry = pantry.toMap() + (ingredientId to newAmount),
+                localShoppingReceipts = localShoppingReceipts.toSet() + ingredientId
             )
-        )
+            // Once the write begins, finish committing and publishing as a unit,
+            // even if the dialog is disposed during an Activity recreation.
+            withContext(NonCancellable) {
+                try {
+                    roomCache.save(next)
+                } catch (_: Exception) {
+                    return@withContext false
+                }
+                Snapshot.withMutableSnapshot {
+                    pantry[ingredientId] = newAmount
+                    localShoppingReceipts.add(ingredientId)
+                }
+                true
+            }
+        }
     }
 
     fun consumeRecipeIngredients(

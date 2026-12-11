@@ -275,9 +275,12 @@ internal class RoomSnapshotCache(
     private val localState = database.localStateDao()
     private val domains = database.localDomainDao()
 
-    suspend fun load(): CloudSnapshot? {
+    suspend fun load(strict: Boolean = false): CloudSnapshot? {
         val entity = snapshots.find(householdId) ?: return null
-        val snapshot = RoomSnapshotCodec.decode(entity.payload) ?: return null
+        val snapshot = RoomSnapshotCodec.decode(entity.payload) ?: run {
+            check(!strict) { "Invalid local household snapshot" }
+            return null
+        }
 
         // Existing installs have a v2 snapshot but no normalized rows.
         // Materialize it once without requiring a network connection.
@@ -386,6 +389,7 @@ private data class CachedCloudSnapshot(
     val shoppingChecked: Map<String, Boolean>,
     val shoppingIncluded: Map<String, Boolean>,
     val shoppingExtra: Map<String, Double> = emptyMap(),
+    val localShoppingReceipts: Set<String> = emptySet(),
     val selectedLunchRecipeIds: List<String>,
     val weeklyPlanId: String,
     val weeklySandwichRecipeId: String?,
@@ -424,6 +428,7 @@ internal object RoomSnapshotCodec {
                     shoppingChecked = emptyMap(),
                     shoppingIncluded = emptyMap(),
                     shoppingExtra = emptyMap(),
+                    localShoppingReceipts = emptySet(),
                     selectedLunchRecipeIds = emptyList(),
                     weeklyPlanId = "offline-week-$weekStart",
                     weeklySandwichRecipeId = null,
@@ -512,6 +517,7 @@ internal object RoomSnapshotCodec {
         shoppingChecked = shoppingChecked,
         shoppingIncluded = shoppingIncluded,
         shoppingExtra = shoppingExtra,
+        localShoppingReceipts = localShoppingReceipts,
         selectedLunchRecipeIds = selectedLunchRecipeIds,
         weeklyPlanId = weeklyPlanId,
         weeklySandwichRecipeId = weeklySandwichRecipeId,
@@ -611,6 +617,7 @@ internal object RoomSnapshotCodec {
             shoppingChecked = shoppingChecked,
             shoppingIncluded = shoppingIncluded,
             shoppingExtra = shoppingExtra,
+            localShoppingReceipts = localShoppingReceipts,
             selectedLunchRecipeIds = selectedLunchRecipeIds,
             weeklyPlanId = weeklyPlanId,
             weeklySandwichRecipeId = weeklySandwichRecipeId,

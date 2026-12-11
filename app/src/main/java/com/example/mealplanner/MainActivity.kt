@@ -284,6 +284,27 @@ fun MealPlannerApp(
         }
     }
 
+    if (state.needsLocalReload) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (state.isLoading) {
+                Text("Henter madplan…")
+            } else if (state.canReopenLocalView) {
+                Text("Indlæs madplanen igen for at se de seneste ændringer.")
+                Button(onClick = { scope.launch { state.reopenLocalView() } }) {
+                    Text("Hent seneste madplan")
+                }
+            } else {
+                Text("Madplanen er åben i et andet vindue. Luk det for at fortsætte her.")
+            }
+            state.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+        // Never expose controls that would optimistically edit an outdated view.
+        return
+    }
+
     var tab by remember { mutableStateOf(AppTab.WEEK) }
     val pagerState = rememberPagerState(
         initialPage = tab.ordinal,
