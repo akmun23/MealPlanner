@@ -457,19 +457,21 @@ fun ShoppingScreen(state: MealPlannerState) {
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.2f)
                         )
-                        if (priceEstimate.pricedLines > 0) {
+                        priceEstimate.headline()?.takeUnless { bilkaLoading }?.let { headline ->
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "Estimeret pris: ca. " + kroner(priceEstimate.totalOre),
+                                headline,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                "Baseret på ${priceEstimate.pricedLines} varer" +
-                                    if (priceEstimate.unpricedLines > 0) {
-                                        " · ${priceEstimate.unpricedLines} uden pris"
-                                    } else "",
+                                if (priceEstimate.pricedLines == 0) {
+                                    "${priceEstimate.unpricedLines} uden pris"
+                                } else {
+                                    "Baseret på ${priceEstimate.pricedLines} varer" +
+                                        if (priceEstimate.unpricedLines > 0) " · ${priceEstimate.unpricedLines} uden pris" else ""
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -519,8 +521,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                             state = state,
                             included = true,
                             checked = false,
-                            bilkaInfo = if (item.manualOnly) null else
-                                bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
+                            bilkaInfo = bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
                             onEditPantry = {
                                 editPantryItem = item
                             },
@@ -552,8 +553,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                             state = state,
                             included = true,
                             checked = false,
-                            bilkaInfo = if (item.manualOnly) null else
-                                bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
+                            bilkaInfo = bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
                             onEditPantry = {
                                 editPantryItem = item
                             },
@@ -679,6 +679,14 @@ private fun ShoppingItemCard(
                         textDecoration = if (checked) TextDecoration.LineThrough
                         else TextDecoration.None
                     )
+                    bilkaInfo?.let { info ->
+                        Text(
+                            info,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 2
+                        )
+                    }
                     if (item.manualOnly) {
                         Text(
                             "Tilføjet manuelt · fælles indkøb",
@@ -708,14 +716,6 @@ private fun ShoppingItemCard(
                                 "Lager ${state.formatBaseAmount(ingredient, item.pantryBase)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
-                        )
-                    }
-                    bilkaInfo?.let { info ->
-                        Text(
-                            info,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
                             maxLines = 2
                         )
                     }

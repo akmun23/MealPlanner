@@ -48,6 +48,7 @@ private fun productLabel(product: BilkaProduct): String =
                 " · " + product.packageQuantity + " " + product.packageUnit else ""
 
 internal fun confirmedProfilePurchaseHint(item: ShoppingItem): String? {
+    if (item.hasUnspecifiedShoppingAmount) return "Indkøbsmængde ikke angivet"
     val ingredient = item.ingredient
     val packaging = listOf(QuantityUnit.PACK, QuantityUnit.CAN)
         .firstOrNull { unit ->
@@ -59,7 +60,8 @@ internal fun confirmedProfilePurchaseHint(item: ShoppingItem): String? {
     ) ?: return null
     if (plan.packageCount == 0) return "Nok på lager"
     val unit = ingredient.quantityType.baseMeasurementUnit().symbol
-    return "${plan.packageCount} × " +
+    val count = plan.packageCount
+    return "Køb $count ${packaging.labelFor(count.toDouble())} à " +
         (if (plan.conversionApproximate) "ca. " else "") +
         "${formatDisplayNumber(plan.basePerPackage)} $unit" +
         (if (plan.surplusBase > 0.0) {
@@ -96,13 +98,13 @@ internal fun bilkaShoppingLine(
     catalog: BilkaProductCatalog?
 ): String? {
     val householdHint = confirmedProfilePurchaseHint(item)
-    if (context == null || catalog == null) return householdHint
-    val recorded = context.purchase(item.ingredient.id)
+    val recorded = context?.purchase(item.ingredient.id)
     if (recorded?.purchasedAmountBase != null) {
         return "Sidst købt: " +
                 (recorded.packageCount?.let { "$it pakker" } ?: "registreret") +
                 (recorded.paidTotalOre?.let { " · " + kroner(it) } ?: "")
     }
+    if (context == null || catalog == null || item.hasUnspecifiedShoppingAmount) return householdHint
     val standard = context.default(item.ingredient.id) ?: return householdHint
     val product = catalog.product(standard.productId) ?: return householdHint
     val amount = BilkaPackageMath.applicablePackBase(
@@ -112,12 +114,14 @@ internal fun bilkaShoppingLine(
     return when (packs) {
         null -> "Bilka: " + product.brandLabel + " · pakkestørrelse skal bekræftes"
         0 -> "Bilka: nok på Lager · " + product.brandLabel
-        else -> "Bilka: $packs × " + (product.packageQuantity?.let {
-            formatDisplayNumber(it) + " " + (product.packageUnit ?: "")
-        } ?: product.name) +
-                (BilkaPackageMath.estimatedCostOre(product.priceOre, packs)?.let {
-                    " · ca. " + kroner(it)
-                } ?: "")
+        else -> {
+            val label = "Køb $packs ${QuantityUnit.PACK.labelFor(packs.toDouble())}"
+            val size = product.packageQuantity?.takeIf { it.isFinite() && it > 0.0 }?.let { qty ->
+                product.packageUnit?.takeIf { it.isNotBlank() }?.let { " à ${formatDisplayNumber(qty)} $it" }
+            }
+            label + (size ?: " · ${product.name}") +
+                (BilkaPackageMath.estimatedCostOre(product.priceOre, packs)?.let { " · ca. " + kroner(it) } ?: "")
+        }
     }
 }
 
