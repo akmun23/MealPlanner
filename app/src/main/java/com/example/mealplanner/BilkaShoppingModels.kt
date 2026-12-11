@@ -33,6 +33,21 @@ internal data class BilkaShoppingContext(
 
     fun purchase(ingredientId: String): BilkaShoppingPurchase? =
         purchases.firstOrNull { it.ingredientId == ingredientId }
+
+    fun hasRecordedPurchase(ingredientId: String): Boolean =
+        purchase(ingredientId)?.purchasedAmountBase?.let { it.isFinite() && it > 0.0 } == true
+}
+
+/** A failed refresh cannot disprove a recorded credit or confirm its absence. */
+internal fun cloudPurchaseRecorded(
+    ingredientId: String,
+    justConfirmed: Set<String>,
+    context: BilkaShoppingContext?,
+    contextVerified: Boolean
+): Boolean? = when {
+    ingredientId in justConfirmed || context?.hasRecordedPurchase(ingredientId) == true -> true
+    contextVerified && context != null -> false
+    else -> null
 }
 
 private fun JsonObject.field(name: String): String? =

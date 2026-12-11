@@ -10,6 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -80,6 +83,35 @@ class MealPlannerUiSmokeTest {
         composeRule.onNodeWithText("Undermenuens indhold").assertExists()
         composeRule.onNodeWithContentDescription("Tilbage").performClick()
         composeRule.runOnIdle { assertEquals(1, backClicks) }
+    }
+
+    @Test
+    fun openingSecondLocalViewDoesNotDiscardFirstEditorsDraft() {
+        var secondOpen by mutableStateOf(false)
+        val household = HouseholdDto("local-household-1", "Lokalt", "")
+        composeRule.setContent {
+            MaterialTheme {
+                Box {
+                    MealPlannerApp(household, { true }, {}, ThemeMode.SYSTEM, {})
+                    if (secondOpen) MealPlannerApp(household, { true }, {}, ThemeMode.SYSTEM, {})
+                }
+            }
+        }
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodes(hasText("Lager") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(hasText("Lager") and hasClickAction()).performClick()
+        composeRule.onNodeWithText("Ny ingrediens").performClick()
+        composeRule.onNodeWithText("Navn").performTextInput("Ugemt kladde")
+        composeRule.runOnIdle { secondOpen = true }
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodesWithText("Madplanen er åben i et andet vindue.", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Ugemt kladde").assertExists()
+        composeRule.runOnIdle { secondOpen = false }
+        composeRule.onNodeWithText("Ugemt kladde").performTextInput(" 2")
+        composeRule.onNodeWithText("Ugemt kladde 2").assertExists()
     }
 
     @Test

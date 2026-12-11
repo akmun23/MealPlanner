@@ -304,7 +304,9 @@ data class CloudSnapshot(
     val viewWeekStart: LocalDate = LocalDate.now()
         .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)),
     /** Extra amount (base unit) to buy on top of what the week's recipes need. */
-    val shoppingExtra: Map<String, Double> = emptyMap()
+    val shoppingExtra: Map<String, Double> = emptyMap(),
+    /** Local checkout receipts for this week. A checkmark alone is not a stock credit. */
+    val localShoppingReceipts: Set<String> = emptySet()
 ) {
     companion object {
         val EMPTY = CloudSnapshot(

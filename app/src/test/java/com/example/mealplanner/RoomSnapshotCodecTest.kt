@@ -108,6 +108,7 @@ class RoomSnapshotCodecTest {
             lockedDays = setOf(DayOfWeek.MONDAY),
             shoppingChecked = mapOf("ingredient" to true),
             shoppingIncluded = mapOf("ingredient" to true),
+            localShoppingReceipts = setOf("ingredient"),
             selectedLunchRecipeIds = listOf("lunch"),
             weeklyPlanId = "week",
             weeklySandwichRecipeId = "recipe",
@@ -148,6 +149,7 @@ class RoomSnapshotCodecTest {
                 if (it == DayOfWeek.MONDAY) "risret" else null
             },
             shoppingChecked = mapOf("rice" to true),
+            localShoppingReceipts = setOf("rice"),
             weeklyPlanId = "last-week-uuid",
             history = listOf(MealHistoryEntry("risret", monday))
         )
@@ -165,6 +167,7 @@ class RoomSnapshotCodecTest {
         assertEquals("offline-week-${monday.plusWeeks(1)}", nextWeek.weeklyPlanId)
         assertEquals(null, nextWeek.plan[DayOfWeek.MONDAY])
         assertEquals(emptyMap<String, Boolean>(), nextWeek.shoppingChecked)
+        assertEquals(emptySet<String>(), nextWeek.localShoppingReceipts)
     }
 
     @Test

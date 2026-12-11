@@ -18,6 +18,31 @@ class BilkaShoppingLoadTest {
     ).jsonObject
 
     @Test
+    fun onlyARecordedCreditConfirmsTheIngredientWhenCatalogIsUnavailable() {
+        val raw = Json.parseToJsonElement(
+            """{"defaults":[],"overrides":[
+               {"ingredient_id":"registered","purchased_amount_base":2.5},
+               {"ingredient_id":"chosen-only","product_id":"123"},
+               {"ingredient_id":"invalid","purchased_amount_base":0}
+            ]}"""
+        ).jsonObject
+        val week = requireNotNull(decodeBilkaShoppingLoad(
+            Result.failure(IllegalStateException("no catalog")), Result.success(raw)
+        ).context)
+        assertTrue(week.hasRecordedPurchase("registered"))
+        assertFalse(week.hasRecordedPurchase("chosen-only"))
+        assertFalse(week.hasRecordedPurchase("invalid"))
+        assertFalse(week.hasRecordedPurchase("missing"))
+        val otherWeek = decodeBilkaShoppingContext(context)
+        assertFalse(otherWeek.hasRecordedPurchase("registered"))
+        assertNull(cloudPurchaseRecorded("registered", emptySet(), null, false))
+        assertNull(cloudPurchaseRecorded("missing", emptySet(), week, false))
+        assertEquals(true, cloudPurchaseRecorded("registered", emptySet(), week, false))
+        assertEquals(true, cloudPurchaseRecorded("registered", setOf("registered"), null, false))
+        assertEquals(false, cloudPurchaseRecorded("registered", emptySet(), otherWeek, true))
+    }
+
+    @Test
     fun preservesShoppingContextIfCatalogFails() {
         val decoded = decodeBilkaShoppingLoad(
             Result.failure(IllegalStateException("offline")),
