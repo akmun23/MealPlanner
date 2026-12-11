@@ -15,6 +15,18 @@ internal data class ShoppingPriceEstimate(
     val unpricedLines: Int
 )
 
+// A manually selected item with no amount is not a request for zero packs.
+internal val ShoppingItem.hasUnspecifiedShoppingAmount: Boolean
+    get() = manualOnly && extraBase <= 0.0
+
+/** A partial subtotal must not look like the price of every item on the list. */
+internal fun ShoppingPriceEstimate.headline(): String? = when {
+    pricedLines == 0 && unpricedLines == 0 -> null
+    pricedLines == 0 -> "Ugens indkøbspris er ukendt"
+    unpricedLines > 0 -> "Delestimat: ca. " + kroner(totalOre)
+    else -> "Estimeret pris: ca. " + kroner(totalOre)
+}
+
 internal fun estimateShoppingPrice(
     items: List<ShoppingItem>,
     context: BilkaShoppingContext?,
@@ -44,7 +56,7 @@ internal fun estimateShoppingPrice(
         }
 
         // A manual line without an amount has to be bought, but its size is unknown.
-        val needsBuying = (item.manualOnly && item.extraBase <= 0.0) ||
+        val needsBuying = item.hasUnspecifiedShoppingAmount ||
             BilkaPackageMath.missing(item.requiredBase, item.pantryBase) > 0.0
         if (!needsBuying) continue
 

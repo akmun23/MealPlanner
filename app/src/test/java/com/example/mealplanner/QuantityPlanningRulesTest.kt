@@ -185,7 +185,7 @@ class QuantityPlanningRulesTest {
         val line = confirmedProfilePurchaseHint(
             ShoppingItem(ingredient = ham, requiredBase = 200.0, pantryBase = 0.0)
         )
-        assertEquals("2 × 150 g · 100 g ekstra", line)
+        assertEquals("Køb 2 pakker à 150 g · 100 g ekstra", line)
         assertNull(confirmedProfilePurchaseHint(
             ShoppingItem(ingredient("unknown", QuantityType.MASS), 200.0, 0.0)
         ))
@@ -201,7 +201,7 @@ class QuantityPlanningRulesTest {
         val line = confirmedProfilePurchaseHint(
             ShoppingItem(paprika, 18.0, 0.0)
         )
-        assertEquals("2 × ca. 12 g · 6 g ekstra", line)
+        assertEquals("Køb 2 dåser à ca. 12 g · 6 g ekstra", line)
     }
 
     @Test
