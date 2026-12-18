@@ -21,7 +21,8 @@ internal data class BilkaShoppingPurchase(
     @SerialName("manual_product_name") val manualProductName: String? = null,
     @SerialName("package_count") val packageCount: Int? = null,
     @SerialName("purchased_amount_base") val purchasedAmountBase: Double? = null,
-    @SerialName("paid_total_ore") val paidTotalOre: Long? = null
+    @SerialName("paid_total_ore") val paidTotalOre: Long? = null,
+    @SerialName("pantry_before_first_purchase") val pantryBeforeFirstPurchase: Double? = null
 )
 
 internal data class BilkaShoppingContext(
@@ -68,7 +69,8 @@ internal fun decodeBilkaShoppingContext(raw: JsonObject): BilkaShoppingContext {
             manualProductName = row.field("manual_product_name"),
             packageCount = row.field("package_count")?.toIntOrNull(),
             purchasedAmountBase = row.decimal("purchased_amount_base"),
-            paidTotalOre = row.field("paid_total_ore")?.toLongOrNull()
+            paidTotalOre = row.field("paid_total_ore")?.toLongOrNull(),
+            pantryBeforeFirstPurchase = row.decimal("pantry_before_first_purchase")?.takeIf { it >= 0.0 }
         )
     }
     return BilkaShoppingContext(defaults, purchases)
@@ -82,14 +84,13 @@ internal data class BilkaShoppingLoad(
 )
 
 internal fun decodeBilkaShoppingLoad(
-    catalogResponse: Result<JsonObject>,
+    catalogResponse: Result<BilkaProductCatalog>,
     contextResponse: Result<JsonObject>
 ): BilkaShoppingLoad {
-    val catalog = catalogResponse.mapCatching(::parseBilkaCatalog)
     val context = contextResponse.mapCatching(::decodeBilkaShoppingContext)
     return BilkaShoppingLoad(
-        catalog = catalog.getOrNull(),
+        catalog = catalogResponse.getOrNull(),
         context = context.getOrNull(),
-        hasError = catalog.isFailure || context.isFailure
+        hasError = catalogResponse.isFailure || context.isFailure
     )
 }

@@ -1,13 +1,12 @@
 -- Integration test against a real PostgreSQL transaction. All fixture data rolled back.
--- Run after phase-6 migration in a staging database, or wrap the phase-6 migration
--- before this script inside one explicit BEGIN/ROLLBACK transaction.
+-- Run after the weekly price snapshot migration in a test database.
 begin;
 do $purchase_test$
 declare
   h uuid := gen_random_uuid(); w uuid := gen_random_uuid();
   ingredient uuid := gen_random_uuid(); sku_ingredient uuid := gen_random_uuid();
   owner_id uuid; sku_id text := '999999987600001';
-  added numeric; stored numeric; repeated boolean := false;
+  added numeric; stored numeric; repeated boolean := false; event_id uuid := gen_random_uuid();
 begin
   select id into owner_id from auth.users limit 1;
   if owner_id is null then
@@ -42,7 +41,15 @@ begin
     where household_id=h and weekly_plan_id=w and ingredient_id=ingredient
       and product_id is null and manual_product_name='Temporary brand'
       and package_count=2 and purchased_amount_base=2000 and paid_total_ore=2495
+      and pantry_before_first_purchase=300
   ) then raise exception 'Purchase record is missing'; end if;
+  -- The latest receipt is historical fact, not a new whole-week pricing basis.
+  perform public.bilka_record_purchase_v2(event_id,h,w,ingredient,null,'Another brand',1,1000,1500);
+  perform public.bilka_record_purchase_v2(event_id,h,w,ingredient,null,'Another brand',1,1000,1500);
+  if not exists (select 1 from public.shopping_product_overrides where ingredient_id=ingredient
+    and weekly_plan_id=w and pantry_before_first_purchase=300 and paid_total_ore=1500)
+    or (select amount_base from public.pantry_items where household_id=h and ingredient_id=ingredient)
+       is distinct from 3300::numeric then raise exception 'Incorrect repeat baseline, receipt or credit'; end if;
   -- Second ingredient: a chosen Bilka SKU is registered without changing
   -- the household default or requiring a real external Prej call.
   insert into public.ingredients(id,household_id,name,quantity_type,preferred_unit)

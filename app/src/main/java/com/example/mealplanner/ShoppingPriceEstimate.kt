@@ -1,19 +1,25 @@
 package com.example.mealplanner
 
-/**
- * Rough price of the week's shopping list, from the Bilka product the
- * household chose as standard for each ingredient (see [bilkaShoppingLine],
- * which prints the same per-line figure). Lines that already have a recorded
- * purchase use what was actually paid, or - when no amount was entered - the
- * current price of the product that was bought times the packages bought.
- */
+/** Expected shelf cost of whole packs for included weekly plan lines, not receipts or remaining spend. */
 internal data class ShoppingPriceEstimate(
     val totalOre: Long,
     /** Lines whose cost is part of [totalOre]. */
     val pricedLines: Int,
-    /** Lines that still have to be bought but have no usable price. */
+    /** Lines where the required purchase or its price is unknown. */
     val unpricedLines: Int
 )
+
+// A manually selected item with no amount is not a request for zero packs.
+internal val ShoppingItem.hasUnspecifiedShoppingAmount: Boolean
+    get() = manualOnly && extraBase <= 0.0
+
+/** A partial subtotal must not look like the price of every item on the list. */
+internal fun ShoppingPriceEstimate.headline(): String? = when {
+    pricedLines == 0 && unpricedLines == 0 -> null
+    pricedLines == 0 -> "Ugens forventede indkøbspris er ukendt"
+    unpricedLines > 0 -> "Delestimat: ca. " + kroner(totalOre)
+    else -> "Forventet ugepris: ca. " + kroner(totalOre)
+}
 
 internal fun estimateShoppingPrice(
     items: List<ShoppingItem>,
@@ -27,26 +33,19 @@ internal fun estimateShoppingPrice(
     for (item in items) {
         val ingredientId = item.ingredient.id
         val recorded = context?.purchase(ingredientId)
-        if (recorded?.purchasedAmountBase != null) {
-            val paid = recorded.paidTotalOre?.takeIf { it >= 0L }
-            val cost = paid ?: recorded.productId
-                ?.let { catalog?.product(it)?.priceOre }
-                ?.let { price ->
-                    recorded.packageCount?.let { BilkaPackageMath.estimatedCostOre(price, it) }
-                }
-            if (cost != null) {
-                total += cost
-                priced++
-            } else {
-                unpriced++
-            }
+        // Buying credits the pantry immediately. Only the original stock observed before
+        // this week's first checkout is a valid basis for sizing the week's whole packs.
+        // Old receipts lack that snapshot: never reconstruct it from today's pantry.
+        val stock = when {
+            context == null -> null
+            recorded?.purchasedAmountBase != null -> recorded.pantryBeforeFirstPurchase
+            else -> item.pantryBase
+        }
+        if (stock == null || item.hasUnspecifiedShoppingAmount) {
+            unpriced++
             continue
         }
-
-        // A manual line without an amount has to be bought, but its size is unknown.
-        val needsBuying = (item.manualOnly && item.extraBase <= 0.0) ||
-            BilkaPackageMath.missing(item.requiredBase, item.pantryBase) > 0.0
-        if (!needsBuying) continue
+        if (BilkaPackageMath.missing(item.requiredBase, stock) <= 0.0) continue
 
         val standard = context?.default(ingredientId)
         val product = standard?.let { catalog?.product(it.productId) }
@@ -58,7 +57,7 @@ internal fun estimateShoppingPrice(
             item.ingredient, product, standard.packageBaseAmountOverride
         )
         val packages = BilkaPackageMath.packageCount(
-            item.requiredBase, item.pantryBase, packBase
+            item.requiredBase, stock, packBase
         )
         val cost = packages?.let { BilkaPackageMath.estimatedCostOre(product.priceOre, it) }
         if (cost == null) {

@@ -171,19 +171,19 @@ class ShoppingExtraTest {
     }
 
     @Test
-    fun aRecordedPurchaseUsesWhatWasActuallyPaid() {
-        val paid = BilkaShoppingContext(
-            defaults = context.defaults,
-            purchases = listOf(
-                BilkaShoppingPurchase(
-                    ingredientId = "milk", packageCount = 3,
-                    purchasedAmountBase = 3000.0, paidTotalOre = 3000L
-                )
-            )
-        )
-        val estimate = estimateShoppingPrice(listOf(planned(milk, 500.0)), paid, catalog)
-        assertEquals(3000L, estimate.totalOre)
-        assertEquals(1, estimate.pricedLines)
+    fun wholeWeekPlanSurvivesPantryCreditsPartialPurchasesAndOverbuying() {
+        val shelf = catalog.copy(products = listOf(product.copy(priceOre = 1200)))
+        val planned = ShoppingItem(milk, requiredBase = 2700.0, pantryBase = 500.0)
+        val before = estimateShoppingPrice(listOf(planned), context, shelf)
+        assertEquals(3600L, before.totalOre) // need 3 packs, not the receipt count
+        for ((lastCount, currentStock) in listOf(1 to 1500.0, 5 to 6500.0)) {
+            val receipt = BilkaShoppingPurchase(milk.id, product.id, packageCount = lastCount,
+                purchasedAmountBase = lastCount * 1000.0, paidTotalOre = 1500L * lastCount,
+                pantryBeforeFirstPurchase = 500.0)
+            val after = estimateShoppingPrice(listOf(planned.copy(pantryBase = currentStock)),
+                context.copy(purchases = listOf(receipt)), shelf)
+            assertEquals(before, after)
+        }
     }
 
     @Test
@@ -194,20 +194,22 @@ class ShoppingExtraTest {
     }
 
     @Test
-    fun aRecordedPurchaseWithoutAPaidAmountIsPricedFromTheProductAndPackageCount() {
-        val bought = BilkaShoppingContext(
-            defaults = emptyList(),
-            purchases = listOf(
-                BilkaShoppingPurchase(
-                    ingredientId = "milk", productId = "p-milk", packageCount = 2,
-                    purchasedAmountBase = 2000.0, paidTotalOre = null
-                )
-            )
-        )
-        val estimate = estimateShoppingPrice(listOf(planned(milk, 500.0)), bought, catalog)
-        assertEquals(2 * 1295L, estimate.totalOre)
-        assertEquals(1, estimate.pricedLines)
-        assertEquals(0, estimate.unpricedLines)
+    fun historicalOrUnconvertiblePurchaseIsUnknownEvenWithAPaidReceipt() {
+        val row = ShoppingItem(milk, requiredBase = 750.0, pantryBase = 1250.0)
+        val legacy = BilkaShoppingPurchase(milk.id, product.id, packageCount = 1,
+            purchasedAmountBase = 1000.0, paidTotalOre = 1500)
+        fun checkUnknown(p: BilkaShoppingPurchase, selected: BilkaProduct) {
+            val estimate = estimateShoppingPrice(listOf(row), context.copy(purchases = listOf(p)),
+                catalog.copy(products = listOf(selected)))
+            assertEquals(ShoppingPriceEstimate(0L, 0, 1), estimate)
+        }
+        checkUnknown(legacy, product)
+        checkUnknown(legacy.copy(pantryBeforeFirstPurchase = 250.0), product.copy(priceOre = null))
+        checkUnknown(legacy.copy(pantryBeforeFirstPurchase = 250.0), product.copy(packageBaseAmount = null))
+        val exact = estimateShoppingPrice(listOf(row),
+            context.copy(purchases = listOf(legacy.copy(pantryBeforeFirstPurchase = 250.0))),
+            catalog.copy(products = listOf(product.copy(priceOre = 1200))))
+        assertEquals(1200L, exact.totalOre)
     }
 
     @Test
@@ -225,4 +227,68 @@ class ShoppingExtraTest {
         assertEquals(0, estimate.pricedLines)
         assertEquals(1, estimate.unpricedLines)
     }
+    @Test
+    fun pastaShoppingShowsWholePacksAfterPantryAndPricesTheSamePacks() {
+        val pasta = coffee.copy(id = "pasta", name = "Pasta")
+        val pack = product.copy(
+            id = "p-pasta", name = "Pasta", packageQuantity = 500.0, packageUnit = "g",
+            packageBaseAmount = 500.0, quantityKind = BilkaQuantityKind.MASS, priceOre = 1200
+        )
+        val defaults = BilkaShoppingContext(listOf(BilkaShoppingDefault("pasta", pack.id)), emptyList())
+        val products = BilkaProductCatalog(emptyList(), emptyList(), listOf(pack))
+        val row = ShoppingItem(pasta, requiredBase = 1100.0, pantryBase = 250.0)
+        val estimate = estimateShoppingPrice(listOf(row), defaults, products)
+        assertEquals(2400L, estimate.totalOre)
+        assertEquals("Køb 2 pakker à 500 g · ca. " + kroner(2400), bilkaShoppingLine(row, defaults, products))
+    }
+
+    @Test
+    fun manuallyAddedExtraUsesTheSameRetailPackCountAsARecipe() {
+        val row = ManualShoppingRules.additionalItems(
+            emptyList(), listOf(milk), pantry = mapOf(milk.id to 250.0),
+            inclusion = mapOf(milk.id to true), extras = mapOf(milk.id to 1400.0)
+        ).single()
+        assertTrue(row.manualOnly)
+        assertEquals("Køb 2 pakker à 1 l · ca. " + kroner(2590), bilkaShoppingLine(row, context, catalog))
+        assertEquals(2590L, estimateShoppingPrice(listOf(row), context, catalog).totalOre)
+    }
+
+    @Test
+    fun unconfirmedWeightForASpoonMeasureDoesNotInventAPackOrFreeLine() {
+        // Volume-based recipe (2 tbsp = 30 ml), 50 g retail pack, no confirmed density.
+        val spicePack = product.copy(
+            packageQuantity = 50.0, packageUnit = "g", packageBaseAmount = 50.0,
+            quantityKind = BilkaQuantityKind.MASS
+        )
+        val products = BilkaProductCatalog(emptyList(), emptyList(), listOf(spicePack))
+        val row = ShoppingItem(milk.copy(name = "Krydderi"), requiredBase = 30.0, pantryBase = 0.0)
+        val estimate = estimateShoppingPrice(listOf(row), context, products)
+        assertEquals(0, estimate.pricedLines)
+        assertEquals(1, estimate.unpricedLines)
+        assertEquals("Ugens forventede indkøbspris er ukendt", estimate.headline())
+        assertTrue(bilkaShoppingLine(row, context, products)!!.contains("skal bekræftes"))
+    }
+
+    @Test
+    fun amountFreeManualShoppingDoesNotClaimEnoughInStockOrInventAPrice() {
+        val row = ShoppingItem(milk, requiredBase = 0.0, pantryBase = 3000.0, manualOnly = true)
+        val estimate = estimateShoppingPrice(listOf(row), context, catalog)
+        assertEquals(0, estimate.pricedLines)
+        assertEquals(1, estimate.unpricedLines)
+        assertEquals("Indkøbsmængde ikke angivet", bilkaShoppingLine(row, context, catalog))
+        assertEquals("Indkøbsmængde ikke angivet", bilkaShoppingLine(row, null, null))
+        val paid = context.copy(purchases = listOf(BilkaShoppingPurchase(
+            ingredientId = milk.id, packageCount = 2, purchasedAmountBase = 2000.0, paidTotalOre = 2000
+        )))
+        assertTrue(bilkaShoppingLine(row, paid, null)!!.contains("Sidst købt"))
+        assertEquals(ShoppingPriceEstimate(0L, 0, 1), estimateShoppingPrice(listOf(row), paid, null))
+    }
+
+    @Test
+    fun mixedWeeklyPriceIsAPartialSubtotalAndNoPurchaseHasNoHeadline() {
+        val estimate = estimateShoppingPrice(listOf(planned(milk, 500.0), planned(coffee, 50.0)), context, catalog)
+        assertEquals("Delestimat: ca. " + kroner(1295), estimate.headline())
+        assertEquals(null, estimateShoppingPrice(emptyList(), context, catalog).headline())
+    }
+
 }

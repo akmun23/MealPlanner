@@ -10,9 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BilkaShoppingLoadTest {
-    private val catalog = Json.parseToJsonElement(
+    private val catalog = parseBilkaCatalog(Json.parseToJsonElement(
         """{"defaults":[],"candidates":[],"products":[{"id":"123","name":"Mælk"}]}"""
-    ).jsonObject
+    ).jsonObject)
     private val context = Json.parseToJsonElement(
         """{"defaults":[{"ingredient_id":"milk","product_id":"123"}],"overrides":[]}"""
     ).jsonObject
@@ -49,6 +49,16 @@ class BilkaShoppingLoadTest {
         assertTrue(decoded.hasError)
         assertNotNull(decoded.catalog)
         assertNull(decoded.context)
+    }
+
+    @Test
+    fun purchaseBaselineIsOptionalAndZeroIsDifferentFromUnknown() {
+        for ((key, expected) in listOf("" to null, """, "pantry_before_first_purchase":null""" to null,
+                """, "pantry_before_first_purchase":0""" to 0.0, """, "pantry_before_first_purchase":125.5""" to 125.5)) {
+            val json = """{"defaults":[],"overrides":[{"ingredient_id":"milk","purchased_amount_base":1000$key}]}"""
+            val receipt = decodeBilkaShoppingContext(Json.parseToJsonElement(json).jsonObject).purchase("milk")
+            assertEquals(expected, receipt?.pantryBeforeFirstPurchase)
+        }
     }
 
     @Test

@@ -40,7 +40,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,7 +53,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 
 private data class ShoppingSections(
     val all: List<ShoppingItem>,
@@ -73,32 +72,36 @@ private fun List<ShoppingItem>.sortedByIngredientName(): List<ShoppingItem> =
 
 @Composable
 fun ShoppingScreen(state: MealPlannerState) {
-    val scope = rememberCoroutineScope()
     val weekId = state.weeklyPlanId
-    val requestedIngredientIds by remember(state) {
-        derivedStateOf {
-            state.shoppingList.map { it.ingredient.id }.distinct().sorted()
-        }
+    val shoppingStock by remember(state) {
+        derivedStateOf { state.shoppingList.associate { it.ingredient.id to it.pantryBase } }
     }
+    var refreshRequest by remember(weekId) { mutableIntStateOf(0) }
+    var pricedStock by remember(weekId) { mutableStateOf<Map<String, Double>?>(null) }
     var bilkaCatalog by remember(weekId) { mutableStateOf<BilkaProductCatalog?>(null) }
+    var catalogKey by remember(weekId) { mutableStateOf<Pair<Set<String>, Int>?>(null) }
     var bilkaContext by remember(weekId) { mutableStateOf<BilkaShoppingContext?>(null) }
     var bilkaLoading by remember(weekId) { mutableStateOf(!state.isLocalMode) }
     var bilkaLoadError by remember(weekId) { mutableStateOf(false) }
 
-    suspend fun refreshBilkaChoices() {
+    // A purchase on any device can change stock without changing the list of ingredient IDs.
+    // Cancel superseded loads, and never pair pre-purchase receipts with post-purchase pantry.
+    LaunchedEffect(weekId, state.householdIdentifier, shoppingStock, refreshRequest) {
+        val stockAtRequest = shoppingStock
+        val keysAtRequest = stockAtRequest.keys to refreshRequest
         if (state.isLocalMode || weekId == null) {
             bilkaLoading = false
-            return
+            return@LaunchedEffect
         }
         bilkaLoading = true
         bilkaLoadError = false
         try {
             val (catalog, weekly) = coroutineScope {
                 val catalogJob = async {
-                    BilkaPrejClient.catalog(
-                        state.householdIdentifier,
-                        requestedIngredientIds
-                    )
+                    val cached = bilkaCatalog?.takeIf { catalogKey == keysAtRequest }
+                    if (cached != null) Result.success(cached)
+                    else BilkaPrejClient.catalog(state.householdIdentifier, stockAtRequest.keys.sorted())
+                        .mapCatching(::parseBilkaCatalog)
                 }
                 val weeklyJob = async {
                     BilkaPrejClient.shoppingContext(state.householdIdentifier, weekId)
@@ -108,8 +111,9 @@ fun ShoppingScreen(state: MealPlannerState) {
             // Preserve successful responses independently; a failed catalogue
             // must never erase known prior purchase overrides.
             val result = decodeBilkaShoppingLoad(catalog, weekly)
-            result.catalog?.let { bilkaCatalog = it }
+            result.catalog?.let { bilkaCatalog = it; catalogKey = keysAtRequest }
             result.context?.let { bilkaContext = it }
+            pricedStock = stockAtRequest.takeUnless { result.hasError }
             bilkaLoadError = result.hasError
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -122,9 +126,6 @@ fun ShoppingScreen(state: MealPlannerState) {
         }
     }
 
-    LaunchedEffect(weekId, state.householdIdentifier, requestedIngredientIds) {
-        refreshBilkaChoices()
-    }
 
     var addToPantryItem by remember(weekId) {
         mutableStateOf<ShoppingItem?>(null)
@@ -237,7 +238,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                     TextButton(onClick = {
                         addToPantryItem = null
                         allowManualAfterError = false
-                        scope.launch { refreshBilkaChoices() }
+                        refreshRequest++
                     }) {
                         Text("Prøv igen")
                     }
@@ -269,7 +270,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                 onSaved = {
                     addToPantryItem = null
                     allowManualAfterError = false
-                    scope.launch { refreshBilkaChoices() }
+                    refreshRequest++
                 }
             )
         } else if (state.isLocalMode) {
@@ -349,8 +350,9 @@ fun ShoppingScreen(state: MealPlannerState) {
     val bought = sections.bought
     val excluded = sections.excluded
     val checkedCount = sections.checkedCount
-    val priceEstimate = remember(included, bilkaContext, bilkaCatalog) {
-        estimateShoppingPrice(included, bilkaContext, bilkaCatalog)
+    val currentPriceContext = bilkaContext.takeIf { !bilkaLoadError && pricedStock == shoppingStock }
+    val priceEstimate = remember(included, currentPriceContext, bilkaCatalog) {
+        estimateShoppingPrice(included, currentPriceContext, bilkaCatalog)
     }
     sizeFor?.let { (item, product) ->
         ConfirmPackageSizeDialog(
@@ -410,7 +412,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall
                 )
-                TextButton(onClick = { scope.launch { refreshBilkaChoices() } }) {
+                TextButton(onClick = { refreshRequest++ }) {
                     Text("Hent Bilka-pakker igen")
                 }
             }
@@ -457,19 +459,21 @@ fun ShoppingScreen(state: MealPlannerState) {
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.2f)
                         )
-                        if (priceEstimate.pricedLines > 0) {
+                        priceEstimate.headline()?.takeUnless { bilkaLoading }?.let { headline ->
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "Estimeret pris: ca. " + kroner(priceEstimate.totalOre),
+                                headline,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                "Baseret på ${priceEstimate.pricedLines} varer" +
-                                    if (priceEstimate.unpricedLines > 0) {
-                                        " · ${priceEstimate.unpricedLines} uden pris"
-                                    } else "",
+                                if (priceEstimate.pricedLines == 0) {
+                                    "${priceEstimate.unpricedLines} uden pris"
+                                } else {
+                                    "Baseret på ${priceEstimate.pricedLines} varer" +
+                                        if (priceEstimate.unpricedLines > 0) " · ${priceEstimate.unpricedLines} uden pris" else ""
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -519,8 +523,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                             state = state,
                             included = true,
                             checked = false,
-                            bilkaInfo = if (item.manualOnly) null else
-                                bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
+                            bilkaInfo = bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
                             onEditPantry = {
                                 editPantryItem = item
                             },
@@ -552,8 +555,7 @@ fun ShoppingScreen(state: MealPlannerState) {
                             state = state,
                             included = true,
                             checked = false,
-                            bilkaInfo = if (item.manualOnly) null else
-                                bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
+                            bilkaInfo = bilkaShoppingLine(item, bilkaContext, bilkaCatalog),
                             onEditPantry = {
                                 editPantryItem = item
                             },
@@ -679,6 +681,14 @@ private fun ShoppingItemCard(
                         textDecoration = if (checked) TextDecoration.LineThrough
                         else TextDecoration.None
                     )
+                    bilkaInfo?.let { info ->
+                        Text(
+                            info,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 2
+                        )
+                    }
                     if (item.manualOnly) {
                         Text(
                             "Tilføjet manuelt · fælles indkøb",
@@ -708,14 +718,6 @@ private fun ShoppingItemCard(
                                 "Lager ${state.formatBaseAmount(ingredient, item.pantryBase)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
-                        )
-                    }
-                    bilkaInfo?.let { info ->
-                        Text(
-                            info,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
                             maxLines = 2
                         )
                     }
