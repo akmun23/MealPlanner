@@ -32,7 +32,7 @@ export async function shoppingContext(ctx: ShoppingService, weekId: string) {
     ),
     ctx.admin(
       "/rest/v1/shopping_product_overrides?select=ingredient_id,product_id,manual_product_name," +
-        "package_count,purchased_amount_base,paid_total_ore" +
+        "package_count,purchased_amount_base,paid_total_ore,pantry_before_first_purchase" +
         "&household_id=eq." + house +
         "&weekly_plan_id=eq." + encode(weekId) + "&limit=1000", "GET"
     ),

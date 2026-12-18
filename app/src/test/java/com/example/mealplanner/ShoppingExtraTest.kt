@@ -171,19 +171,19 @@ class ShoppingExtraTest {
     }
 
     @Test
-    fun aRecordedPurchaseUsesWhatWasActuallyPaid() {
-        val paid = BilkaShoppingContext(
-            defaults = context.defaults,
-            purchases = listOf(
-                BilkaShoppingPurchase(
-                    ingredientId = "milk", packageCount = 3,
-                    purchasedAmountBase = 3000.0, paidTotalOre = 3000L
-                )
-            )
-        )
-        val estimate = estimateShoppingPrice(listOf(planned(milk, 500.0)), paid, catalog)
-        assertEquals(3000L, estimate.totalOre)
-        assertEquals(1, estimate.pricedLines)
+    fun wholeWeekPlanSurvivesPantryCreditsPartialPurchasesAndOverbuying() {
+        val shelf = catalog.copy(products = listOf(product.copy(priceOre = 1200)))
+        val planned = ShoppingItem(milk, requiredBase = 2700.0, pantryBase = 500.0)
+        val before = estimateShoppingPrice(listOf(planned), context, shelf)
+        assertEquals(3600L, before.totalOre) // need 3 packs, not the receipt count
+        for ((lastCount, currentStock) in listOf(1 to 1500.0, 5 to 6500.0)) {
+            val receipt = BilkaShoppingPurchase(milk.id, product.id, packageCount = lastCount,
+                purchasedAmountBase = lastCount * 1000.0, paidTotalOre = 1500L * lastCount,
+                pantryBeforeFirstPurchase = 500.0)
+            val after = estimateShoppingPrice(listOf(planned.copy(pantryBase = currentStock)),
+                context.copy(purchases = listOf(receipt)), shelf)
+            assertEquals(before, after)
+        }
     }
 
     @Test
@@ -194,20 +194,22 @@ class ShoppingExtraTest {
     }
 
     @Test
-    fun aRecordedPurchaseWithoutAPaidAmountIsPricedFromTheProductAndPackageCount() {
-        val bought = BilkaShoppingContext(
-            defaults = emptyList(),
-            purchases = listOf(
-                BilkaShoppingPurchase(
-                    ingredientId = "milk", productId = "p-milk", packageCount = 2,
-                    purchasedAmountBase = 2000.0, paidTotalOre = null
-                )
-            )
-        )
-        val estimate = estimateShoppingPrice(listOf(planned(milk, 500.0)), bought, catalog)
-        assertEquals(2 * 1295L, estimate.totalOre)
-        assertEquals(1, estimate.pricedLines)
-        assertEquals(0, estimate.unpricedLines)
+    fun historicalOrUnconvertiblePurchaseIsUnknownEvenWithAPaidReceipt() {
+        val row = ShoppingItem(milk, requiredBase = 750.0, pantryBase = 1250.0)
+        val legacy = BilkaShoppingPurchase(milk.id, product.id, packageCount = 1,
+            purchasedAmountBase = 1000.0, paidTotalOre = 1500)
+        fun checkUnknown(p: BilkaShoppingPurchase, selected: BilkaProduct) {
+            val estimate = estimateShoppingPrice(listOf(row), context.copy(purchases = listOf(p)),
+                catalog.copy(products = listOf(selected)))
+            assertEquals(ShoppingPriceEstimate(0L, 0, 1), estimate)
+        }
+        checkUnknown(legacy, product)
+        checkUnknown(legacy.copy(pantryBeforeFirstPurchase = 250.0), product.copy(priceOre = null))
+        checkUnknown(legacy.copy(pantryBeforeFirstPurchase = 250.0), product.copy(packageBaseAmount = null))
+        val exact = estimateShoppingPrice(listOf(row),
+            context.copy(purchases = listOf(legacy.copy(pantryBeforeFirstPurchase = 250.0))),
+            catalog.copy(products = listOf(product.copy(priceOre = 1200))))
+        assertEquals(1200L, exact.totalOre)
     }
 
     @Test
@@ -263,7 +265,7 @@ class ShoppingExtraTest {
         val estimate = estimateShoppingPrice(listOf(row), context, products)
         assertEquals(0, estimate.pricedLines)
         assertEquals(1, estimate.unpricedLines)
-        assertEquals("Ugens indkøbspris er ukendt", estimate.headline())
+        assertEquals("Ugens forventede indkøbspris er ukendt", estimate.headline())
         assertTrue(bilkaShoppingLine(row, context, products)!!.contains("skal bekræftes"))
     }
 
@@ -279,7 +281,7 @@ class ShoppingExtraTest {
             ingredientId = milk.id, packageCount = 2, purchasedAmountBase = 2000.0, paidTotalOre = 2000
         )))
         assertTrue(bilkaShoppingLine(row, paid, null)!!.contains("Sidst købt"))
-        assertEquals(2000L, estimateShoppingPrice(listOf(row), paid, null).totalOre)
+        assertEquals(ShoppingPriceEstimate(0L, 0, 1), estimateShoppingPrice(listOf(row), paid, null))
     }
 
     @Test

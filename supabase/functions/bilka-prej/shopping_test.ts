@@ -59,6 +59,11 @@ Deno.test("checkout reads only the current household and week", async () => {
   const result = await shoppingContext(shopping, weekId);
   equal(result.defaults.length, 1);
   equal(result.overrides.length, 0);
+  assertTrue(methods.some((x) => x.includes("/shopping_product_overrides?") &&
+    x.includes("pantry_before_first_purchase") && x.includes("paid_total_ore") &&
+    x.includes("household_id=eq." + householdId) && x.includes("weekly_plan_id=eq." + weekId)),
+    "Weekly context must return the optional pre-purchase stock alongside the existing receipt");
+
   assertTrue(methods.some((x) => x.includes("household_id=eq." + householdId)), "Household filter missing");
   assertTrue(methods.some((x) => x.includes("weekly_plan_id=eq." + weekId)), "Week filter missing");
 });
